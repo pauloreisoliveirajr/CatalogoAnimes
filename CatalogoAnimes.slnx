@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="CatalogoAnimes.FolderLauncher/CatalogoAnimes.FolderLauncher.csproj" />
+  <Project Path="CatalogoAnimes.Web/CatalogoAnimes.Web.csproj" />
+  <Project Path="CatalogoAnimes.Tests/CatalogoAnimes.Tests.csproj" />
+</Solution>

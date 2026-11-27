@@ -1,0 +1,206 @@
+@page "/anime/{Id:int}"
+@inject IDbContextFactory<CatalogDbContext> Factory
+@inject MetadataProcessor Processor
+@inject SynopsisTranslationWorker TranslationWorker
+@inject TimeProvider Clock
+@inject ManualPosterStore Posters
+@inject IJSRuntime JS
+@inject ISnackbar Snackbar
+
+<PageTitle>@(anime?.Title ?? "Anime") · Acervo Anime</PageTitle>
+<a class="back-link" href="/">Voltar ao catálogo</a>
+@if (anime is null)
+{
+    <div class="empty"><h1>Anime não encontrado</h1></div>
+}
+else
+{
+    var metadata = anime.Metadata;
+    var fresh = metadata?.LastSuccessfulLookupAt >= Processor.CacheCutoff;
+    var hasManualDescription = !string.IsNullOrWhiteSpace(anime.ManualDescription);
+    var translated = metadata?.NextTranslationAttemptAt is null && !string.IsNullOrWhiteSpace(metadata?.SynopsisPtBr);
+    var description = hasManualDescription ? anime.ManualDescription : fresh
+        ? translated ? metadata?.SynopsisPtBr : metadata?.Synopsis
+        : null;
+    var paragraphs = SynopsisText.Paragraphs(description, hasManualDescription);
+    var year = anime.Year ?? (fresh ? metadata?.Year : null);
+    var kind = anime.Kind == AnimeKind.Unknown ? metadata?.ExternalCategory ?? anime.Kind : anime.Kind;
+    var posterUrl = manualPosterVersion is Guid version ? ManualPosterStore.Url(anime.Id, version) : fresh ? metadata?.PosterUrl : null;
+    <header class="page-heading details-heading">
+        <div class="anime-detail-title">
+            <AnimePoster Url="@posterUrl" Kind="kind" Tone="@(anime.Id % 4)" Class="detail-poster" />
+            <div>
+                <div class="card-meta">@Labels.Kind(kind)
+                    @if (year is not null) { <span>· @year</span> }
+                </div>
+                <h1>@anime.Title</h1>
+                @if (fresh && !string.IsNullOrWhiteSpace(metadata?.Genres)) { <p>@KitsuGenres.ToPortuguese(metadata.Genres)</p> }
+            </div>
+        </div>
+        <AuthorizeView Roles="@CatalogAccess.OwnerRole">
+            <MudButton Href="@($"/revisao/{anime.Id}")" Variant="Variant.Outlined" Color="Color.Primary"
+                       StartIcon="@Icons.Material.Outlined.EditNote">Revisar anime</MudButton>
+        </AuthorizeView>
+    </header>
+    <div class="results-heading"><h2 id="synopsis-heading">Sinopse</h2></div>
+    <section class="panel" aria-labelledby="synopsis-heading">
+        @if (paragraphs.Length > 0)
+        {
+            <div class="synopsis">
+                @foreach (var paragraph in paragraphs)
+                {
+                    <p>@paragraph</p>
+                }
+            </div>
+            if (!hasManualDescription && metadata is not null)
+            {
+                <footer class="synopsis-source">
+                    <a href="@metadata.SourceUrl" rel="noreferrer">Fonte: @metadata.Provider</a>
+                    <span>@Labels.Language(translated ? "pt-BR" : metadata.Language)</span>
+                    @if (translated) { <span>Tradução automática</span> }
+                    else if (metadata.NextTranslationAttemptAt is DateTime scheduled)
+                    {
+                        var nextServiceRequest = TranslationWorker.NextServiceRequestAt;
+                        var nextAttempt = scheduled > nextServiceRequest ? scheduled : nextServiceRequest;
+                        <span>@(nextAttempt > Clock.GetUtcNow().UtcDateTime
+                            ? $"Tradução em espera até {Labels.Date(nextAttempt)}"
+                            : "Tradução agendada")</span>
+                    }
+                    <span>Atualizada em @Labels.Date(metadata.LastSuccessfulLookupAt)</span>
+                </footer>
+            }
+        }
+        else { <p>A sinopse ainda não está disponível.</p> }
+        @if (metadata is not null && (metadata.Status != MetadataStatus.Matched || !fresh) &&
+            (metadata.Status != MetadataStatus.NeedsReview || anime.ManuallyReviewedAt is null))
+        {
+            <p class="muted">@Labels.Metadata(fresh || metadata.Status != MetadataStatus.Matched ? metadata.Status : MetadataStatus.Pending)</p>
+        }
+    </section>
+    <div id="pastas" class="results-heading"><h2>Pastas e arquivos</h2><span>@anime.Folders.Count @(anime.Folders.Count == 1 ? "pasta" : "pastas")</span></div>
+    @if (!CanOpenFolderLocally && anime.Folders.Any(folder => SharedFolderLink.IsSharedPath(Path.Combine(folder.Source.RootPath, folder.RelativePath))))
+    {
+        <AuthorizeView Roles="@CatalogAccess.OwnerRole">
+            <p class="muted folder-opening-hint">Para abrir pastas neste PC Windows, instale o iniciador do Acervo Anime e autorize a raiz indicada abaixo.</p>
+        </AuthorizeView>
+    }
+    <div class="stack">
+        @foreach (var folder in anime.Folders.OrderBy(item => item.Source.Name).ThenBy(item => item.RelativePath))
+        {
+            var path = Path.Combine(folder.Source.RootPath, folder.RelativePath);
+            var sharedFolderLink = CanOpenFolderLocally ? null : SharedFolderLink.Create(path);
+            <section class="panel folder-panel" @key="folder.Id">
+                <header class="folder-heading">
+                    <div>
+                        <h3><MudIcon Icon="@Icons.Material.Outlined.Storage" Size="Size.Small" /> @folder.Source.Name</h3>
+                        <code>@path</code>
+                        @if (sharedFolderLink is not null)
+                        {
+                            <AuthorizeView Roles="@CatalogAccess.OwnerRole">
+                                <small>Raiz para autorizar no iniciador <code>@folder.Source.RootPath.TrimEnd('\\')</code></small>
+                            </AuthorizeView>
+                        }
+                    </div>
+                    <div class="folder-actions">
+                        <MudChip T="string" Size="Size.Small" Color="@Labels.SourceColor(folder.Source.Status)">@Labels.Source(folder.Source.Status)</MudChip>
+                        @if (CanOpenFolderLocally)
+                        {
+                            var formId = $"abrir-pasta-{folder.Id}";
+                            <form id="@formId" action="@($"/anime/{anime.Id}/pastas/{folder.Id}/abrir")" method="post"
+                                  @onsubmit="() => OpenFolderAsync(formId)" @onsubmit:preventDefault>
+                                <AntiforgeryToken />
+                                <MudButton Variant="Variant.Filled" Color="Color.Primary" DropShadow="false" ButtonType="ButtonType.Submit"
+                                           Disabled="@(!RendererInfo.IsInteractive || openingFolder)"
+                                           StartIcon="@Icons.Material.Outlined.FolderOpen">Abrir pasta</MudButton>
+                            </form>
+                        }
+                        else if (sharedFolderLink is not null)
+                        {
+                            <AuthorizeView Roles="@CatalogAccess.OwnerRole">
+                                <MudButton Href="@sharedFolderLink" Variant="Variant.Filled" Color="Color.Primary" DropShadow="false"
+                                           StartIcon="@Icons.Material.Outlined.FolderOpen">Abrir pasta</MudButton>
+                            </AuthorizeView>
+                        }
+                        <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Outlined.ContentCopy"
+                                   OnClick="() => CopyAsync(path)">Copiar caminho</MudButton>
+                    </div>
+                </header>
+                @if (folder.Videos.Count == 0)
+                {
+                    <p class="muted">Nenhum arquivo de vídeo catalogado nesta pasta.</p>
+                }
+                else
+                {
+                    <MudTable T="VideoFile" Items="folder.Videos.OrderBy(v => v.Season ?? int.MaxValue).ThenBy(v => v.Episode ?? int.MaxValue).ThenBy(v => v.RelativePath)"
+                              Class="data-table" Elevation="0" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm">
+                        <HeaderContent>
+                            <MudTh scope="col">Arquivo</MudTh>
+                            <MudTh scope="col">Temporada</MudTh>
+                            <MudTh scope="col">Episódio</MudTh>
+                            <MudTh scope="col">Estado</MudTh>
+                        </HeaderContent>
+                        <RowTemplate Context="video">
+                            <MudTd DataLabel="Arquivo">@Path.GetRelativePath(path, Path.Combine(folder.Source.RootPath, video.RelativePath))</MudTd>
+                            <MudTd DataLabel="Temporada">@(video.Season?.ToString() ?? "—")</MudTd>
+                            <MudTd DataLabel="Episódio">@(video.Episode?.ToString() ?? "—")</MudTd>
+                            <MudTd DataLabel="Estado">@(video.IsPresent ? folder.Source.Status == SourceStatus.Available ? "Presente" : "Presente na última leitura válida" : "Ausente")</MudTd>
+                        </RowTemplate>
+                    </MudTable>
+                }
+            </section>
+        }
+    </div>
+    <div class="copy-status" role="status">@copyStatus</div>
+}
+
+@code {
+    [Parameter] public int Id { get; set; }
+    [CascadingParameter(Name = "CanOpenFolderLocally")] private bool CanOpenFolderLocally { get; set; }
+    private Anime? anime;
+    private Guid? manualPosterVersion;
+    private string? copyStatus;
+    private bool openingFolder;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        copyStatus = null;
+        await using var db = await Factory.CreateDbContextAsync();
+        anime = await db.Animes.AsNoTracking().Include(item => item.Metadata)
+            .Include(item => item.Folders).ThenInclude(folder => folder.Source)
+            .Include(item => item.Folders).ThenInclude(folder => folder.Videos)
+            .AsSplitQuery().SingleOrDefaultAsync(item => item.Id == Id);
+        manualPosterVersion = anime is null ? null : await Posters.GetVersionAsync(anime.Id);
+    }
+
+    private async Task OpenFolderAsync(string formId)
+    {
+        if (openingFolder)
+            return;
+
+        openingFolder = true;
+        try
+        {
+            var result = await JS.InvokeAsync<int>("catalogOpenFolder", formId);
+            var (message, severity) = result switch
+            {
+                StatusCodes.Status204NoContent => ("Pasta enviada para o Explorador do Windows.", Severity.Success),
+                StatusCodes.Status404NotFound or StatusCodes.Status409Conflict =>
+                    ("A pasta está indisponível. Verifique se a origem está conectada.", Severity.Warning),
+                _ => ("Não foi possível abrir a pasta no Explorador.", Severity.Warning)
+            };
+            Snackbar.Add(message, severity);
+        }
+        finally
+        {
+            openingFolder = false;
+        }
+    }
+
+    private async Task CopyAsync(string path)
+    {
+        var copied = await JS.InvokeAsync<bool>("catalogCopy", path);
+        copyStatus = copied ? null : "Selecione o caminho exibido na pasta para copiá-lo.";
+        if (copied)
+            Snackbar.Add("Caminho copiado.", Severity.Success);
+    }
+}

@@ -1,0 +1,184 @@
+@page "/"
+@inject IDbContextFactory<CatalogDbContext> Factory
+@inject MetadataProcessor Processor
+
+<PageTitle>Catálogo · Acervo Anime</PageTitle>
+<MudPaper Class="catalog-hero" Elevation="0">
+    <header>
+        <h1>Catálogo de <span>animes</span></h1>
+        <p>Encontre suas séries, filmes e episódios em todos os HDs da coleção.</p>
+    </header>
+    <div class="catalog-total">
+        <MudIcon Icon="@Icons.Material.Outlined.VideoLibrary" />
+        <div><strong>@totalTitles</strong><span>@(totalTitles == 1 ? "título no acervo" : "títulos no acervo")</span></div>
+    </div>
+</MudPaper>
+
+@if (demo)
+{
+    <div class="demo-note"><MudIcon Icon="@Icons.Material.Outlined.Info" Size="Size.Small" /> A coleção inclui dados de demonstração.</div>
+}
+
+<MudPaper Class="catalog-filters" Elevation="0">
+    <form class="filters" role="search" @onsubmit="ResetAndLoadAsync" @onsubmit:preventDefault>
+        <MudTextField T="string" Label="Buscar por título" Variant="Variant.Outlined" InputType="InputType.Search"
+                      Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search"
+                      Immediate="true" @bind-Value="search" />
+        <MudSelect T="int" Label="Origem" Variant="Variant.Outlined" @bind-Value="sourceId" @bind-Value:after="ResetAndLoadAsync">
+            <MudSelectItem T="int" Value="0">Todas as origens</MudSelectItem>
+            @foreach (var source in sources)
+            {
+                <MudSelectItem T="int" Value="@source.Id">@source.Name</MudSelectItem>
+            }
+        </MudSelect>
+        <MudSelect T="string" Label="Disponibilidade" Variant="Variant.Outlined" @bind-Value="availability" @bind-Value:after="ResetAndLoadAsync">
+            <MudSelectItem Value="@("all")">Todos os estados</MudSelectItem>
+            <MudSelectItem Value="@("available")">Disponível</MudSelectItem>
+            <MudSelectItem Value="@("uncertain")">A verificar ou parcial</MudSelectItem>
+            <MudSelectItem Value="@("unavailable")">Indisponível</MudSelectItem>
+        </MudSelect>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" DropShadow="false" ButtonType="ButtonType.Submit">Buscar</MudButton>
+    </form>
+</MudPaper>
+
+<div class="results-heading">
+    <h2>Minha coleção</h2>
+    <span aria-live="polite">@resultCount @(resultCount == 1 ? "resultado" : "resultados")</span>
+</div>
+@if (rows.Count == 0)
+{
+    <MudPaper Class="empty" Elevation="0">
+        <MudIcon Icon="@Icons.Material.Outlined.VideoLibrary" Size="Size.Large" />
+        <h3>Nenhum anime encontrado</h3>
+        <p>@(totalTitles == 0 ? "Cadastre uma origem e atualize o catálogo para começar." : "Tente outro título ou ajuste os filtros.")</p>
+        @if (totalTitles == 0)
+        {
+            <AuthorizeView Roles="@CatalogAccess.OwnerRole">
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Href="/origens">Configurar origens</MudButton>
+            </AuthorizeView>
+        }
+    </MudPaper>
+}
+else
+{
+    <div class="catalog-grid">
+        @foreach (var row in rows)
+        {
+            var stateColor = row.Available ? Color.Success : row.Uncertain ? Color.Warning : Color.Default;
+            var posterUrl = row.ManualPosterVersion is Guid version ? ManualPosterStore.Url(row.Id, version) : row.PosterUrl;
+            <a class="anime-link" href="@($"/anime/{row.Id}")" @key="row.Id">
+                <MudCard Class="anime-card" Outlined="true" Elevation="0">
+                    <AnimePoster Url="@posterUrl" Kind="row.Kind" Tone="@(row.Id % 4)" Class="catalog-poster" />
+                    <div class="card-body">
+                        <MudChip T="string" Variant="Variant.Filled" Color="stateColor" Size="Size.Small" Class="card-status">
+                            @(row.Available ? "Disponível" : row.Uncertain ? "A verificar" : "Indisponível")
+                        </MudChip>
+                        <h3>@row.Title</h3>
+                        <div class="card-meta">@Labels.Kind(row.Kind) @if (row.Year is not null) { <span> · @row.Year</span> }</div>
+                        <div class="card-footer">
+                            <span><MudIcon Icon="@Icons.Material.Outlined.Folder" Size="Size.Small" /> @row.Folders @(row.Folders == 1 ? "pasta" : "pastas")</span>
+                            <span><MudIcon Icon="@Icons.Material.Outlined.Description" Size="Size.Small" /> @row.Files @(row.Files == 1 ? "arquivo" : "arquivos")</span>
+                        </div>
+                    </div>
+                </MudCard>
+            </a>
+        }
+    </div>
+}
+@if (resultCount > PageSize)
+{
+    <nav class="pagination" aria-label="Paginação do catálogo">
+        <MudPagination Count="PageCount" Selected="page" SelectedChanged="ChangePageAsync" Color="Color.Primary" />
+    </nav>
+}
+
+@code {
+    private const int PageSize = 12;
+    private string search = "";
+    private int sourceId;
+    private string availability = "all";
+    private int page = 1;
+    private int totalTitles;
+    private int resultCount;
+    private bool demo;
+    private List<Source> sources = [];
+    private List<CatalogRow> rows = [];
+    private int PageCount => Math.Max(1, (resultCount + PageSize - 1) / PageSize);
+
+    protected override async Task OnInitializedAsync()
+    {
+        await using var db = await Factory.CreateDbContextAsync();
+        sources = await db.Sources.AsNoTracking().OrderBy(source => source.Name).ToListAsync();
+        demo = sources.Any(source => source.IsDemo);
+        await LoadAsync();
+    }
+
+    private async Task ResetAndLoadAsync()
+    {
+        page = 1;
+        await LoadAsync();
+    }
+
+    private async Task ChangePageAsync(int selectedPage)
+    {
+        page = selectedPage;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        await using var db = await Factory.CreateDbContextAsync();
+        var normalized = TitleRules.Normalize(search);
+        var origin = sourceId;
+        var cutoff = Processor.CacheCutoff;
+        totalTitles = await db.Animes.CountAsync(anime => anime.Folders.Any());
+        var query = db.Animes.AsNoTracking().Where(anime => anime.Folders.Any(folder => origin == 0 || folder.SourceId == origin));
+        if (normalized.Length > 0)
+            query = query.Where(anime => anime.NormalizedTitle.Contains(normalized));
+        var projected = query.Select(anime => new CatalogRow
+        {
+            Id = anime.Id,
+            Title = anime.Title,
+            NormalizedTitle = anime.NormalizedTitle,
+            Kind = anime.Kind == AnimeKind.Unknown && anime.Metadata != null ? anime.Metadata.ExternalCategory : anime.Kind,
+            Year = anime.Year ?? (anime.Metadata != null && anime.Metadata.LastSuccessfulLookupAt >= cutoff
+                ? anime.Metadata.Year : null),
+            PosterUrl = anime.Metadata != null && anime.Metadata.LastSuccessfulLookupAt >= cutoff
+                ? anime.Metadata.PosterUrl : null,
+            ManualPosterVersion = anime.ManualPoster != null ? anime.ManualPoster.Version : (Guid?)null,
+            Folders = anime.Folders.Count(folder => origin == 0 || folder.SourceId == origin),
+            Files = anime.Folders.Where(folder => origin == 0 || folder.SourceId == origin).SelectMany(folder => folder.Videos).Count(),
+            Available = anime.Folders.Any(folder => (origin == 0 || folder.SourceId == origin) &&
+                folder.Source.Status == SourceStatus.Available && folder.Videos.Any(video => video.IsPresent)),
+            Uncertain = anime.Folders.Any(folder => (origin == 0 || folder.SourceId == origin) &&
+                (folder.Source.Status == SourceStatus.Unknown || folder.Source.Status == SourceStatus.Partial) &&
+                folder.Videos.Any(video => video.IsPresent))
+        });
+        var filtered = availability switch
+        {
+            "available" => projected.Where(row => row.Available),
+            "uncertain" => projected.Where(row => !row.Available && row.Uncertain),
+            "unavailable" => projected.Where(row => !row.Available && !row.Uncertain),
+            _ => projected
+        };
+        resultCount = await filtered.CountAsync();
+        page = Math.Clamp(page, 1, PageCount);
+        rows = await filtered.OrderBy(row => row.NormalizedTitle).ThenBy(row => row.Id)
+            .Skip((page - 1) * PageSize).Take(PageSize).ToListAsync();
+    }
+
+    private sealed class CatalogRow
+    {
+        public int Id { get; init; }
+        public string Title { get; init; } = "";
+        public string NormalizedTitle { get; init; } = "";
+        public AnimeKind Kind { get; init; }
+        public int? Year { get; init; }
+        public string? PosterUrl { get; init; }
+        public Guid? ManualPosterVersion { get; init; }
+        public int Folders { get; init; }
+        public int Files { get; init; }
+        public bool Available { get; init; }
+        public bool Uncertain { get; init; }
+    }
+}

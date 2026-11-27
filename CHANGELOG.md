@@ -1,0 +1,10 @@
+# Histórico de versões
+
+## 1.0.0-rc.1
+
+- Catálogo pessoal de animes para Windows, com busca, fichas e inventário de HDs e compartilhamentos de rede.
+- Metadados e capas do Kitsu, tradução de sinopses em fila e opção de editar a descrição e a foto manualmente.
+- Revisão manual, diagnóstico das origens e da fila de tradução, backup e restauração do SQLite.
+- Abertura de pastas no servidor Windows e em outros PCs Windows por meio do iniciador opcional.
+
+Esta é a primeira prévia da versão 1.0.0. Veja o [guia de instalação e atualização](https://github.com/pauloreisoliveirajr/CatalogoAnimes/blob/main/README.md).

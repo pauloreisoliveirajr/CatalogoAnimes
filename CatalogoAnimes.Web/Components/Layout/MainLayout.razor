@@ -1,0 +1,94 @@
+@inherits LayoutComponentBase
+@inject IConfiguration Configuration
+
+<MudThemeProvider Theme="CatalogTheme.Dark" IsDarkMode="true" />
+<MudPopoverProvider />
+<MudDialogProvider />
+<MudSnackbarProvider />
+
+<a class="skip" href="#conteudo">Ir para o conteúdo</a>
+<MudLayout Class="catalog-shell">
+    <MudDrawer Open="drawerOpen" OpenChanged="OnDrawerChanged" Variant="DrawerVariant.Responsive" Breakpoint="Breakpoint.Md"
+               Elevation="0" Class="catalog-drawer" id="primary-navigation" @onkeydown="CloseDrawerOnEscapeAsync">
+        <MudDrawerHeader Class="catalog-drawer-header">
+            <a class="brand" href="/" aria-label="Acervo Anime · Catálogo" @ref="drawerBrand">
+                <span class="brand-mark"><MudIcon Icon="@Icons.Material.Filled.MovieFilter" /></span>
+                <span>Acervo<span class="brand-accent">Anime</span><small>Minha coleção</small></span>
+            </a>
+        </MudDrawerHeader>
+        <div class="catalog-nav">
+            <MudNavMenu aria-label="Navegação principal">
+                <MudNavLink Href="/" Match="NavLinkMatch.All" Icon="@Icons.Material.Filled.GridView">Catálogo</MudNavLink>
+                <AuthorizeView Roles="@CatalogAccess.OwnerRole">
+                    <MudNavLink Href="/origens" Icon="@Icons.Material.Outlined.Storage">Origens e varreduras</MudNavLink>
+                    <MudNavLink Href="/revisao" Icon="@Icons.Material.Outlined.EditNote">Revisão do catálogo</MudNavLink>
+                </AuthorizeView>
+            </MudNavMenu>
+        </div>
+        <div class="sidebar-bottom">
+            <MudNavMenu aria-label="Informações">
+                <MudNavLink Href="/sobre" Icon="@Icons.Material.Outlined.Info">Sobre</MudNavLink>
+            </MudNavMenu>
+            @if (!string.IsNullOrWhiteSpace(Configuration["Catalog:OwnerPassword"]))
+            {
+                <form action="/sair" method="post">
+                    <AntiforgeryToken />
+                    <MudButton ButtonType="ButtonType.Submit" StartIcon="@Icons.Material.Outlined.Logout">Sair</MudButton>
+                </form>
+            }
+        </div>
+    </MudDrawer>
+    <MudMainContent Class="catalog-main">
+        <header class="mobile-bar">
+            <MudIconButton Icon="@Icons.Material.Filled.Menu" aria-label="Menu principal" aria-controls="primary-navigation"
+                           aria-expanded="@(drawerOpen ? "true" : "false")" OnClick="ToggleDrawer" @ref="menuButton" />
+            <a href="/" class="mobile-brand">Acervo<span class="brand-accent">Anime</span></a>
+        </header>
+        <main id="conteudo" class="main" tabindex="-1">
+            @Body
+        </main>
+    </MudMainContent>
+</MudLayout>
+<div id="blazor-error-ui" data-nosnippet role="alert">
+    A conexão com o catálogo foi interrompida. <a href="" class="reload">Recarregar</a>
+</div>
+
+@code {
+    private bool drawerOpen = true;
+    private bool openedFromMenu;
+    private bool focusDrawer;
+    private ElementReference drawerBrand;
+    private MudIconButton? menuButton;
+
+    private void ToggleDrawer()
+    {
+        OnDrawerChanged(!drawerOpen);
+        openedFromMenu = focusDrawer = drawerOpen;
+    }
+
+    private void OnDrawerChanged(bool open)
+    {
+        drawerOpen = open;
+        if (!open)
+            openedFromMenu = focusDrawer = false;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!focusDrawer)
+            return;
+
+        focusDrawer = false;
+        await drawerBrand.FocusAsync(preventScroll: true);
+    }
+
+    private async Task CloseDrawerOnEscapeAsync(KeyboardEventArgs args)
+    {
+        if (args.Key != "Escape" || !openedFromMenu)
+            return;
+
+        OnDrawerChanged(false);
+        if (menuButton is not null)
+            await menuButton.FocusAsync();
+    }
+}

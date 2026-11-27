@@ -1,0 +1,443 @@
+@page "/revisao/{Id:int}"
+@attribute [Authorize(Roles = CatalogAccess.OwnerRole)]
+@inject IDbContextFactory<CatalogDbContext> Factory
+@inject MetadataProcessor Processor
+@inject ManualPosterStore Posters
+@inject TimeProvider Clock
+
+<PageTitle>Revisar anime · Acervo Anime</PageTitle>
+<a class="back-link" href="revisao">Voltar à revisão</a>
+@if (anime is null)
+{
+    <div class="empty"><h1>Anime não encontrado</h1></div>
+}
+else
+{
+    <header class="page-heading details-heading">
+        <h1>Revisar @anime.Title</h1>
+        <MudButton Variant="Variant.Outlined" Color="Color.Primary" Href="@($"/anime/{anime.Id}")"
+                   StartIcon="@Icons.Material.Outlined.ArrowBack">Voltar aos detalhes</MudButton>
+    </header>
+    @if (feedback is not null)
+    {
+        <MudAlert Class="feedback" Severity="Severity.Info" Variant="Variant.Outlined" role="status">@feedback</MudAlert>
+    }
+    <section class="panel folder-heading" aria-labelledby="manual-review-heading">
+        <div>
+            <h2 id="manual-review-heading">Revisão manual</h2>
+            @if (anime.ManuallyReviewedAt is DateTime reviewedAt)
+            {
+                <p>Revisado manualmente em @Labels.Date(reviewedAt).</p>
+            }
+            else
+            {
+                <p class="muted">Sem marcação de revisão manual.</p>
+            }
+        </div>
+        @if (anime.ManuallyReviewedAt is not null)
+        {
+            <MudButton Variant="Variant.Outlined" Disabled="busy" OnClick="() => SetReviewedAsync(false)">Desmarcar revisão</MudButton>
+        }
+        else
+        {
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" DropShadow="false" Disabled="busy"
+                       StartIcon="@Icons.Material.Filled.Check" OnClick="() => SetReviewedAsync(true)">Marcar como revisado</MudButton>
+        }
+    </section>
+    <form class="panel" @onsubmit="SaveAnimeAsync" @onsubmit:preventDefault>
+        <h2>Título e sinopse</h2>
+        <div class="form-grid">
+            <MudTextField T="string" Label="Título de exibição" Variant="Variant.Outlined"
+                          @bind-Value="title" Required="true" MaxLength="250" Immediate="true" />
+            <MudSelect T="AnimeKind" Label="Tipo" Variant="Variant.Outlined" @bind-Value="kind" ToStringFunc="Labels.Kind">
+                <MudSelectItem Value="AnimeKind.Unknown">Indefinido</MudSelectItem>
+                <MudSelectItem Value="AnimeKind.Tv">Série</MudSelectItem>
+                <MudSelectItem Value="AnimeKind.Movie">Filme</MudSelectItem>
+            </MudSelect>
+            <MudNumericField T="int?" Label="Ano" Variant="Variant.Outlined" @bind-Value="year" Min="1870" Max="2200" HideSpinButtons="true" />
+        </div>
+        <MudTextField T="string" Label="Descrição manual" Variant="Variant.Outlined" @bind-Value="description"
+                      Lines="5" MaxLength="10000" Immediate="true"
+                      HelperText="Quando preenchida, esta descrição aparece no lugar da sinopse do Kitsu." />
+        <div class="actions">
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" ButtonType="ButtonType.Submit" Disabled="busy">Salvar alterações</MudButton>
+        </div>
+    </form>
+
+    <section class="panel" aria-labelledby="poster-heading">
+        <h2 id="poster-heading">Foto do anime</h2>
+        <div class="poster-editor">
+            @{
+                var kitsuPoster = anime.Metadata?.LastSuccessfulLookupAt >= Processor.CacheCutoff ? anime.Metadata?.PosterUrl : null;
+                var posterUrl = manualPosterVersion is Guid version ? ManualPosterStore.Url(Id, version) : kitsuPoster;
+            }
+            <AnimePoster Url="@posterUrl" Kind="anime.Kind" Tone="@(Id % 4)" Class="detail-poster" />
+            <div>
+                <p>@(manualPosterVersion is not null ? "Foto manual em uso." : kitsuPoster is not null ? "Capa do Kitsu em uso." : "Nenhuma foto cadastrada.")</p>
+                <label for="manual-poster">Escolher foto</label>
+                <InputFile id="manual-poster" OnChange="SelectPoster" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+                           aria-describedby="poster-formats" disabled="@posterBusy" @key="posterInputKey" />
+                <small id="poster-formats">JPG, PNG ou WebP, até 8 MB.</small>
+                <div class="actions">
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Outlined.Image"
+                               Disabled="@(posterBusy || selectedPoster is null)" OnClick="SavePosterAsync">Salvar foto</MudButton>
+                    @if (manualPosterVersion is not null)
+                    {
+                        <MudButton Variant="Variant.Outlined" Disabled="posterBusy" OnClick="RemovePosterAsync">Remover foto manual</MudButton>
+                    }
+                </div>
+            </div>
+        </div>
+        @if (posterFeedback is not null)
+        {
+            <MudAlert Class="feedback" Severity="@(posterFailed ? Severity.Error : Severity.Success)" Variant="Variant.Outlined" role="status">
+                @posterFeedback
+            </MudAlert>
+        }
+    </section>
+
+    <section class="panel">
+        <h2>Associação com o Kitsu</h2>
+        <p>@Labels.Metadata(anime.Metadata?.Status ?? MetadataStatus.Pending) @anime.Metadata?.Error</p>
+        @if (anime.Metadata?.ExternalId is int linked)
+        {
+            var association = $"{Labels.Kind(anime.Metadata.ExternalCategory)} · Kitsu {linked}";
+            if (anime.Metadata.SourceUrl is string url)
+            {
+                <p><a href="@url" rel="noreferrer">@association</a></p>
+            }
+            else
+            {
+                <p>@association</p>
+            }
+        }
+        @if (candidates.Count > 0)
+        {
+            <ul class="candidate-list">
+                @foreach (var item in candidates)
+                {
+                    <li><div><strong>@item.Title</strong><small>@item.OriginalTitle · @Labels.Kind(item.ExternalCategory) @item.Year</small></div>
+                    <MudButton Variant="Variant.Outlined" Disabled="busy" OnClick="() => SelectCandidateAsync(item.Id)">Selecionar</MudButton></li>
+                }
+            </ul>
+        }
+        <div class="actions">
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="busy" OnClick="RetryAsync">Repetir consulta</MudButton>
+            @if (anime.Metadata?.ExternalId is not null)
+            {
+                <MudButton Variant="Variant.Outlined" Disabled="busy" OnClick="ResetMatchAsync">Remover associação e buscar</MudButton>
+            }
+        </div>
+    </section>
+
+    <section class="panel">
+        <h2>Associação de pastas</h2>
+        @if (anime.Folders.Count == 0) { <p class="muted">Este título não possui pastas associadas.</p> }
+        else
+        {
+            <form class="review-filters association-search" @onsubmit="SearchTargetsAsync" @onsubmit:preventDefault>
+                <MudTextField T="string" Label="Buscar título para associação" Variant="Variant.Outlined" InputType="InputType.Search"
+                              Immediate="true" @bind-Value="targetQuery" />
+                <MudButton Variant="Variant.Outlined" ButtonType="ButtonType.Submit" Disabled="busy">Procurar título</MudButton>
+            </form>
+            @foreach (var folder in anime.Folders)
+            {
+                <div class="association" @key="folder.Id">
+                    <div><strong>@folder.Source.Name</strong> <code>@folder.RelativePath</code>
+                        @if (folder.NeedsReview)
+                        {
+                            <MudChip T="string" Size="Size.Small" Color="Color.Warning">Possível correspondência</MudChip>
+                        }
+                    </div>
+                    <div class="actions">
+                        @if (targets.Count > 0)
+                        {
+                            <MudSelect T="int" Label="@($"Título de destino para {folder.RelativePath}")" Variant="Variant.Outlined"
+                                       Value="@folderTargets.GetValueOrDefault(folder.Id)" ValueChanged="target => folderTargets[folder.Id] = target">
+                                <MudSelectItem T="int" Value="0">Selecione um título</MudSelectItem>
+                                @foreach (var item in targets)
+                                {
+                                    <MudSelectItem T="int" Value="@item.Id">@item.Title (@item.Id)</MudSelectItem>
+                                }
+                            </MudSelect>
+                            <MudButton Variant="Variant.Outlined" Disabled="@(busy || folderTargets.GetValueOrDefault(folder.Id) == 0)"
+                                       OnClick="() => AssignFolderAsync(folder.Id, folderTargets.GetValueOrDefault(folder.Id))">Mover pasta</MudButton>
+                        }
+                        @if (folder.NeedsReview)
+                        {
+                            <MudButton Variant="Variant.Outlined" Disabled="busy"
+                                       OnClick="() => AssignFolderAsync(folder.Id, Id)">Confirmar título atual</MudButton>
+                        }
+                    </div>
+                </div>
+            }
+        }
+    </section>
+}
+
+@code {
+    [Parameter] public int Id { get; set; }
+    private Anime? anime;
+    private List<MetadataCandidate> candidates = [];
+    private List<Anime> targets = [];
+    private readonly Dictionary<int, int> folderTargets = [];
+    private string title = "";
+    private AnimeKind kind;
+    private int? year;
+    private string? description;
+    private string? feedback;
+    private string targetQuery = "";
+    private bool busy;
+    private Guid? manualPosterVersion;
+    private IBrowserFile? selectedPoster;
+    private int posterInputKey;
+    private bool posterBusy;
+    private bool posterFailed;
+    private string? posterFeedback;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        feedback = null;
+        targetQuery = "";
+        posterFeedback = null;
+        selectedPoster = null;
+        posterInputKey++;
+        await LoadAsync();
+        manualPosterVersion = anime is null ? null : await Posters.GetVersionAsync(anime.Id);
+        if (anime is null) return;
+        title = anime.Title;
+        kind = anime.Kind;
+        year = anime.Year;
+        description = anime.ManualDescription;
+        targetQuery = anime.Title;
+        await SearchTargetsAsync();
+    }
+
+    private void SelectPoster(InputFileChangeEventArgs args)
+    {
+        selectedPoster = null;
+        posterFeedback = null;
+        posterFailed = false;
+        if (args.FileCount != 1)
+            return;
+
+        if (args.File.Size == 0 || args.File.Size > ManualPosterStore.UploadLimit)
+        {
+            SetPosterError("Escolha uma foto de até 8 MB.");
+            return;
+        }
+
+        selectedPoster = args.File;
+    }
+
+    private async Task SavePosterAsync()
+    {
+        if (posterBusy || selectedPoster is not { } file)
+            return;
+
+        var animeId = Id;
+        await UpdatePosterAsync(async () =>
+        {
+            await using var stream = file.OpenReadStream(ManualPosterStore.UploadLimit);
+            var version = await Posters.SaveAsync(animeId, stream);
+            if (Id != animeId)
+                return;
+            if (version is null)
+            {
+                SetPosterError("O anime não está mais disponível.");
+                return;
+            }
+
+            manualPosterVersion = version;
+            selectedPoster = null;
+            posterInputKey++;
+            posterFeedback = "Foto salva.";
+        });
+    }
+
+    private async Task RemovePosterAsync()
+    {
+        if (posterBusy || manualPosterVersion is not Guid version)
+            return;
+
+        var animeId = Id;
+        await UpdatePosterAsync(async () =>
+        {
+            await Posters.RemoveAsync(animeId, version);
+            var activeVersion = await Posters.GetVersionAsync(animeId);
+            if (Id != animeId)
+                return;
+            manualPosterVersion = activeVersion;
+            if (manualPosterVersion is null)
+                posterFeedback = "Foto manual removida.";
+            else
+                SetPosterError("A foto foi alterada em outra sessão. Confira a imagem atual.");
+        });
+    }
+
+    private async Task UpdatePosterAsync(Func<Task> update)
+    {
+        posterBusy = true;
+        posterFeedback = null;
+        posterFailed = false;
+        try
+        {
+            await update();
+        }
+        catch (InvalidDataException ex)
+        {
+            SetPosterError(ex.Message);
+        }
+        catch (Exception ex) when (ex is IOException or JSException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            SetPosterError("Não foi possível atualizar a foto. Tente novamente.");
+        }
+        finally
+        {
+            posterBusy = false;
+        }
+    }
+
+    private void SetPosterError(string message)
+    {
+        posterFailed = true;
+        posterFeedback = message;
+    }
+
+    private async Task LoadAsync()
+    {
+        await using var db = await Factory.CreateDbContextAsync();
+        anime = await db.Animes.AsNoTracking().Include(item => item.Metadata)
+            .Include(item => item.Folders).ThenInclude(folder => folder.Source)
+            .SingleOrDefaultAsync(item => item.Id == Id);
+        var cutoff = Processor.CacheCutoff;
+        candidates = await db.MetadataCandidates.AsNoTracking().Where(item => item.AnimeId == Id && item.FetchedAt >= cutoff)
+            .OrderBy(item => item.Id).ToListAsync();
+    }
+
+    private async Task SaveAnimeAsync()
+    {
+        if (string.IsNullOrWhiteSpace(title) || TitleRules.Normalize(title).Length == 0)
+        {
+            feedback = "Informe um título com pelo menos uma letra ou número.";
+            return;
+        }
+        await UpdateAsync(async db =>
+        {
+            var item = await db.Animes.Include(value => value.Metadata).SingleAsync(value => value.Id == Id);
+            var changed = item.Title != title.Trim() || item.Kind != kind || item.Year != year;
+            item.Title = title.Trim();
+            item.NormalizedTitle = TitleRules.Normalize(item.Title);
+            item.Kind = kind;
+            item.Year = year;
+            item.ManualDescription = string.IsNullOrWhiteSpace(description) ? null : description.Trim();
+            if (changed && item.Metadata is not null) item.Metadata.Revision++;
+            return "Alterações salvas.";
+        });
+    }
+
+    private Task SetReviewedAsync(bool reviewed) => UpdateAsync(async db =>
+    {
+        var item = await db.Animes.FindAsync(Id);
+        if (item is null)
+            return "O anime não está mais disponível.";
+
+        item.ManuallyReviewedAt = reviewed ? item.ManuallyReviewedAt ?? Clock.GetUtcNow().UtcDateTime : null;
+        return reviewed ? "Anime marcado como revisado." : "Marcação de revisão removida.";
+    });
+
+    private Task RetryAsync() => UpdateAsync(async db =>
+    {
+        await QueueLookupAsync(db);
+        return "Consulta enfileirada para atualizar a capa e os outros dados do anime.";
+    });
+
+    private Task ResetMatchAsync() => UpdateAsync(async db =>
+    {
+        await ChangeMatchAsync(db, null, AnimeKind.Unknown);
+        return "Associação removida. Uma nova busca foi enfileirada.";
+    });
+
+    private Task SelectCandidateAsync(int candidateId) => UpdateAsync(async db =>
+    {
+        var cutoff = Processor.CacheCutoff;
+        var candidate = await db.MetadataCandidates.SingleOrDefaultAsync(item =>
+            item.Id == candidateId && item.AnimeId == Id && item.FetchedAt >= cutoff);
+        if (candidate is null) return "O resultado expirou. Repita a consulta.";
+        await ChangeMatchAsync(db, candidate.ExternalId, candidate.ExternalCategory);
+        return "Associação salva. A sinopse será atualizada em segundo plano.";
+    });
+
+    private async Task ChangeMatchAsync(CatalogDbContext db, int? id, AnimeKind category)
+    {
+        var metadata = await db.Metadata.FindAsync(Id);
+        if (metadata is null)
+        {
+            metadata = new OnlineMetadata { AnimeId = Id };
+            db.Metadata.Add(metadata);
+        }
+        metadata.ExternalId = id;
+        metadata.ExternalCategory = category;
+        metadata.SourceUrl = null;
+        metadata.PosterUrl = null;
+        metadata.Synopsis = metadata.SynopsisPtBr = metadata.Language = metadata.Genres = metadata.Error = null;
+        metadata.TranslationOffset = metadata.TranslationAttempts = 0;
+        metadata.NextTranslationAttemptAt = null;
+        metadata.Year = null;
+        metadata.LastSuccessfulLookupAt = null;
+        metadata.Status = MetadataStatus.Pending;
+        metadata.Revision++;
+        db.MetadataCandidates.RemoveRange(await db.MetadataCandidates.Where(item => item.AnimeId == Id).ToListAsync());
+        await QueueLookupAsync(db);
+    }
+
+    private async Task QueueLookupAsync(CatalogDbContext db)
+    {
+        var now = DateTime.UtcNow;
+        var job = await db.MetadataJobs.Where(item => item.AnimeId == Id && item.Status != MetadataJobStatus.Completed)
+            .OrderBy(item => item.NextAttemptAt).FirstOrDefaultAsync();
+        if (job is null)
+            db.MetadataJobs.Add(new MetadataJob { AnimeId = Id, NextAttemptAt = now });
+        else
+            job.NextAttemptAt = now;
+    }
+
+    private async Task SearchTargetsAsync()
+    {
+        await using var db = await Factory.CreateDbContextAsync();
+        var normalized = TitleRules.Normalize(targetQuery);
+        targets = await db.Animes.AsNoTracking().Where(item => item.Id != Id && item.NormalizedTitle.Contains(normalized))
+            .OrderBy(item => item.NormalizedTitle).ThenBy(item => item.Id).Take(30).ToListAsync();
+        folderTargets.Clear();
+    }
+
+    private Task AssignFolderAsync(int folderId, int targetId) => UpdateAsync(async db =>
+    {
+        var folder = await db.Folders.SingleOrDefaultAsync(item => item.Id == folderId && item.AnimeId == Id);
+        if (folder is null || !await db.Animes.AnyAsync(item => item.Id == targetId))
+            return "A pasta ou o título de destino não está mais disponível.";
+        folder.AnimeId = targetId;
+        folder.NeedsReview = false;
+        folderTargets.Remove(folderId);
+        return "Associação da pasta salva.";
+    });
+
+    private async Task UpdateAsync(Func<CatalogDbContext, Task<string>> update)
+    {
+        if (busy) return;
+        busy = true;
+        try
+        {
+            await using var db = await Factory.CreateDbContextAsync();
+            var result = await update(db);
+            await db.SaveChangesAsync();
+            feedback = result;
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            feedback = "Os metadados mudaram enquanto você editava. Tente salvar novamente.";
+        }
+        finally { busy = false; }
+        await LoadAsync();
+    }
+}

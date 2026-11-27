@@ -1,0 +1,14 @@
+<CascadingValue Name="CanOpenFolderLocally" Value="CanOpenFolderLocally" IsFixed="true">
+<Router AppAssembly="typeof(Program).Assembly" NotFoundPage="typeof(Pages.NotFound)">
+    <Found Context="routeData">
+        <AuthorizeRouteView RouteData="routeData" DefaultLayout="typeof(MainLayout)">
+            <NotAuthorized><div class="empty"><h1>Acesso restrito</h1><p>Esta página está disponível para o responsável pelo catálogo.</p><a href="/">Voltar ao catálogo</a></div></NotAuthorized>
+        </AuthorizeRouteView>
+        <FocusOnNavigate RouteData="routeData" Selector="h1" />
+    </Found>
+</Router>
+</CascadingValue>
+
+@code {
+    [Parameter] public bool CanOpenFolderLocally { get; set; }
+}

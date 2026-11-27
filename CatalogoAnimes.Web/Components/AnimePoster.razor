@@ -1,0 +1,16 @@
+<div class="anime-poster @Class" data-tone="@Tone" aria-hidden="true">
+    <MudIcon Icon="@(Kind == AnimeKind.Movie ? Icons.Material.Outlined.Movie : Icons.Material.Outlined.VideoLibrary)"
+             Class="poster-placeholder" />
+    @if (Url is not null)
+    {
+        <img class="anime-poster-image" src="@Url" alt="" width="390" height="554" loading="lazy"
+             decoding="async" referrerpolicy="no-referrer" @key="Url" />
+    }
+</div>
+
+@code {
+    [Parameter] public string? Url { get; set; }
+    [Parameter] public AnimeKind Kind { get; set; }
+    [Parameter] public int Tone { get; set; }
+    [Parameter] public string? Class { get; set; }
+}

@@ -1,0 +1,49 @@
+name: Windows
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*-rc.*']
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet build CatalogoAnimes.slnx --configuration Release
+      - run: dotnet test CatalogoAnimes.slnx --configuration Release --no-build
+
+  prerelease:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: test
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Gerar pacotes Windows x64
+        run: ./scripts/Publish-Windows.ps1 -Version ($env:GITHUB_REF_NAME.Substring(1))
+      - name: Publicar prévia
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = $env:GITHUB_REF_NAME.Substring(1)
+          gh release create $env:GITHUB_REF_NAME `
+            "artifacts/AcervoAnime-$version-win-x64.zip" `
+            "artifacts/AcervoAnime-Iniciador-$version-win-x64.zip" `
+            --verify-tag --prerelease --title "Acervo Anime $env:GITHUB_REF_NAME" --notes-file CHANGELOG.md

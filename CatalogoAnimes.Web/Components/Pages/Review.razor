@@ -1,0 +1,134 @@
+@page "/revisao"
+@attribute [Authorize(Roles = CatalogAccess.OwnerRole)]
+@inject IDbContextFactory<CatalogDbContext> Factory
+
+<PageTitle>Revisão do catálogo · Acervo Anime</PageTitle>
+<header class="page-heading"><h1>Revisão do catálogo</h1><p>Edite títulos e sinopses, agrupe pastas e revise correspondências do Kitsu.</p></header>
+<MudPaper Class="catalog-filters" Elevation="0">
+    <form class="filters review-filters" @onsubmit="SearchAsync" @onsubmit:preventDefault>
+        <MudTextField T="string" Label="Título" Variant="Variant.Outlined" InputType="InputType.Search"
+                      Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search"
+                      Immediate="true" @bind-Value="query" />
+        <MudCheckBox T="bool" @bind-Value="onlyPending" @bind-Value:after="SearchAsync" Color="Color.Primary"
+                     Label="Apenas títulos com revisão pendente" />
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" DropShadow="false" ButtonType="ButtonType.Submit">Buscar</MudButton>
+    </form>
+</MudPaper>
+<section class="panel">
+    <h2>Títulos</h2>
+    @if (titles.Count == 0) { <p class="muted">Nenhum título encontrado.</p> }
+    else
+    {
+        <ul class="review-list">
+            @foreach (var item in titles)
+            {
+                <li><a href="@($"/revisao/{item.Id}")">@item.Title</a>
+                    @if (item.ManuallyReviewed)
+                    {
+                        <MudChip T="string" Color="Color.Success" Size="Size.Small" Variant="Variant.Outlined">Revisado manualmente</MudChip>
+                    }
+                    else if (item.NeedsReview)
+                    {
+                        <MudChip T="string" Color="Color.Warning" Size="Size.Small" Variant="Variant.Outlined">Revisão pendente</MudChip>
+                    }
+                    else { <span>@Labels.Kind(item.Kind)</span> }
+                </li>
+            }
+        </ul>
+    }
+</section>
+@if (count > PageSize)
+{
+    <nav class="pagination" aria-label="Paginação da revisão">
+        <MudPagination Count="PageCount" Selected="page" SelectedChanged="PaginateAsync" Color="Color.Primary" />
+    </nav>
+}
+<section class="panel">
+    <h2>Arquivos fora do agrupamento</h2>
+    @if (stray.Count == 0) { <p class="muted">Nenhum arquivo em revisão.</p> }
+    else
+    {
+        <MudTable T="ReviewItem" Items="stray" Class="data-table" Elevation="0" Dense="true" Breakpoint="Breakpoint.Sm">
+            <HeaderContent><MudTh scope="col">Origem</MudTh><MudTh scope="col">Caminho</MudTh><MudTh scope="col">Motivo</MudTh></HeaderContent>
+            <RowTemplate Context="item">
+                <MudTd DataLabel="Origem">@item.Source.Name</MudTd>
+                <MudTd DataLabel="Caminho"><code>@item.RelativePath</code></MudTd>
+                <MudTd DataLabel="Motivo">@item.Reason</MudTd>
+            </RowTemplate>
+        </MudTable>
+        @if (strayCount > StrayPageSize)
+        {
+            <nav class="pagination" aria-label="Paginação de arquivos fora do agrupamento">
+                <MudPagination Count="StrayPageCount" Selected="strayPage" SelectedChanged="PaginateStrayAsync" Color="Color.Primary" />
+            </nav>
+        }
+    }
+</section>
+
+@code {
+    private const int PageSize = 20;
+    private const int StrayPageSize = 30;
+    private List<ReviewTitle> titles = [];
+    private List<ReviewItem> stray = [];
+    private bool onlyPending;
+    private string query = "";
+    private int page = 1;
+    private int count;
+    private int strayPage = 1;
+    private int strayCount;
+    private int PageCount => Math.Max(1, (count + PageSize - 1) / PageSize);
+    private int StrayPageCount => Math.Max(1, (strayCount + StrayPageSize - 1) / StrayPageSize);
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadAsync();
+        await LoadStrayAsync();
+    }
+
+    private async Task SearchAsync() { page = 1; await LoadAsync(); }
+    private async Task PaginateAsync(int selectedPage) { page = selectedPage; await LoadAsync(); }
+    private async Task PaginateStrayAsync(int selectedPage) { strayPage = selectedPage; await LoadStrayAsync(); }
+
+    private async Task LoadAsync()
+    {
+        await using var db = await Factory.CreateDbContextAsync();
+        var normalized = TitleRules.Normalize(query);
+        var matches = db.Animes.AsNoTracking().Where(item => item.Folders.Any() &&
+            item.NormalizedTitle.Contains(normalized)).Select(item => new ReviewTitle
+        {
+            Id = item.Id,
+            Title = item.Title,
+            Kind = item.Kind,
+            SortTitle = item.NormalizedTitle,
+            ManuallyReviewed = item.ManuallyReviewedAt != null,
+            NeedsReview = item.Folders.Any(folder => folder.NeedsReview) || (item.Metadata != null &&
+                (item.Metadata.Status == MetadataStatus.NeedsReview || item.Metadata.Status == MetadataStatus.NoMatch ||
+                 item.Metadata.Status == MetadataStatus.NoSynopsis))
+        });
+        if (onlyPending) matches = matches.Where(item => item.NeedsReview && !item.ManuallyReviewed);
+        count = await matches.CountAsync();
+        page = Math.Clamp(page, 1, PageCount);
+        titles = await matches.OrderBy(item => item.SortTitle).ThenBy(item => item.Id)
+            .Skip((page - 1) * PageSize).Take(PageSize).ToListAsync();
+    }
+
+    private async Task LoadStrayAsync()
+    {
+        await using var db = await Factory.CreateDbContextAsync();
+        var items = db.ReviewItems.AsNoTracking().Include(item => item.Source).Where(item => item.IsPresent);
+        strayCount = await items.CountAsync();
+        strayPage = Math.Clamp(strayPage, 1, StrayPageCount);
+        stray = await items.OrderBy(item => item.Source.Name).ThenBy(item => item.RelativePath).ThenBy(item => item.Id)
+            .Skip((strayPage - 1) * StrayPageSize).Take(StrayPageSize).ToListAsync();
+    }
+
+    private sealed class ReviewTitle
+    {
+        public int Id { get; init; }
+        public string Title { get; init; } = "";
+        public string SortTitle { get; init; } = "";
+        public AnimeKind Kind { get; init; }
+        public bool NeedsReview { get; init; }
+        public bool ManuallyReviewed { get; init; }
+    }
+}

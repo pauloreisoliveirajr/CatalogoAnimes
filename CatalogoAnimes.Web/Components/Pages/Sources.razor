@@ -1,0 +1,269 @@
+@page "/origens"
+@attribute [Authorize(Roles = CatalogAccess.OwnerRole)]
+@implements IAsyncDisposable
+@inject IDbContextFactory<CatalogDbContext> Factory
+@inject SourceService SourceService
+@inject ScanQueue ScanQueue
+@inject MetadataProcessor MetadataProcessor
+@inject SynopsisTranslationWorker TranslationWorker
+@inject TimeProvider Clock
+
+<PageTitle>Origens e varreduras · Acervo Anime</PageTitle>
+<header class="page-heading details-heading">
+    <div><h1>Origens e varreduras</h1><p>Cadastre os HDs e acompanhe a atualização de cada origem.</p></div>
+    <MudButton Variant="Variant.Filled" Color="Color.Primary" DropShadow="false" StartIcon="@Icons.Material.Filled.Add"
+               OnClick="() => StartEdit(null)">Adicionar origem</MudButton>
+</header>
+
+<section class="panel" aria-labelledby="diagnostics-heading">
+    <h2 id="diagnostics-heading">Diagnóstico</h2>
+    <div class="origin-stats">
+        <div><span>Consultas ao Kitsu pendentes</span><strong>@pending</strong></div>
+        <div><span>Sinopses na fila de tradução</span><strong>@pendingTranslations</strong></div>
+    </div>
+    @if (pendingTranslations > 0)
+    {
+        var now = Clock.GetUtcNow().UtcDateTime;
+        var resume = TranslationWorker.NextServiceRequestAt;
+        <p class="muted">@(resume > now ? $"MyMemory em pausa até {Labels.Date(resume)}. A fila retoma automaticamente."
+            : nextTranslation is DateTime next && next > now ? $"Próxima tentativa de tradução a partir de {Labels.Date(next)}."
+            : "Há sinopses aguardando processamento.")</p>
+    }
+    else
+    {
+        <p class="muted">Nenhuma sinopse aguardando tradução.</p>
+    }
+</section>
+@if (feedback is not null)
+{
+    <MudAlert Class="feedback" Severity="Severity.Info" Variant="Variant.Outlined" role="status">@feedback</MudAlert>
+}
+
+@if (showForm)
+{
+    <form class="panel source-form" @onsubmit="SaveAsync" @onsubmit:preventDefault>
+        <h2>@(editingId is null ? "Nova origem" : "Editar origem")</h2>
+        <div class="form-grid">
+            <MudTextField T="string" Label="Nome do HD ou compartilhamento" Variant="Variant.Outlined"
+                          @bind-Value="name" Required="true" MaxLength="200" Placeholder="HD 1" Immediate="true" />
+            <MudTextField T="string" Label="Pasta raiz no servidor" Variant="Variant.Outlined"
+                          @bind-Value="root" Required="true" Placeholder="D:\Animes" Immediate="true" />
+            <MudNumericField T="int" Label="Nível da pasta do anime" Variant="Variant.Outlined" @bind-Value="depth"
+                             Required="true" Min="1" Max="12" HelperText="Use 1 para D:\Animes\Anime A ou 2 para D:\Animes\Séries\Anime A." />
+            <MudCheckBox T="bool" @bind-Value="caseSensitive" Color="Color.Primary" Label="Diferenciar maiúsculas e minúsculas nos caminhos" />
+        </div>
+        <div class="actions">
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" ButtonType="ButtonType.Submit" Disabled="busy">Salvar origem</MudButton>
+            <MudButton Variant="Variant.Outlined" Disabled="busy" OnClick="ProbeAsync">Testar pasta</MudButton>
+            <MudButton Disabled="busy" OnClick="() => showForm = false">Fechar</MudButton>
+        </div>
+        @if (probe is not null)
+        {
+            <MudAlert Class="feedback" Severity="@(probe.Status == SourceStatus.Available ? Severity.Success : Severity.Warning)"
+                      Variant="Variant.Outlined" role="status">
+                <strong>@Labels.Source(probe.Status)</strong> @probe.Error
+                @if (probe.SampleFolders.Count > 0)
+                {
+                    <p>Pastas encontradas no nível selecionado</p>
+                    <ul>@foreach (var sample in probe.SampleFolders) { <li><code>@sample</code></li> }</ul>
+                }
+                else if (probe.Status == SourceStatus.Available) { <p>Nenhuma pasta encontrada no nível selecionado.</p> }
+            </MudAlert>
+        }
+    </form>
+}
+
+@if (origins.Count == 0 && !showForm)
+{
+    <MudPaper Class="empty" Elevation="0"><MudIcon Icon="@Icons.Material.Outlined.Storage" Size="Size.Large" />
+        <h2>Nenhuma origem cadastrada</h2><p>Adicione a pasta de um HD ou de um compartilhamento de rede.</p></MudPaper>
+}
+<div class="stack">
+    @foreach (var source in origins)
+    {
+        var scan = scans.FirstOrDefault(item => item.SourceId == source.Id);
+        var running = ScanQueue.IsQueuedOrRunning(source.Id);
+        <section class="panel folder-panel" @key="source.Id">
+            <header class="folder-heading">
+                <div><h2><MudIcon Icon="@Icons.Material.Outlined.Storage" /> @source.Name
+                    @if (source.IsDemo) { <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">Amostra</MudChip> }
+                    </h2><code>@source.RootPath</code></div>
+                <MudChip T="string" Size="Size.Small" Color="@Labels.SourceColor(source.Status)">@Labels.Source(source.Status)</MudChip>
+            </header>
+            <div class="origin-stats">
+                <div><span>Última verificação de acesso</span><strong>@Labels.Date(source.LastCheckedAt)</strong></div>
+                <div><span>Última leitura íntegra</span><strong>@Labels.Date(source.LastSuccessfulScanAt)</strong></div>
+                <div>
+                    <span>Última varredura</span>
+                    <strong>@(scan is null ? "Ainda não iniciada" : Labels.Scan(scan.Status))</strong>
+                    @if ((scan?.FinishedAt ?? scan?.StartedAt) is DateTime scannedAt)
+                    {
+                        <span>@Labels.Date(scannedAt)</span>
+                    }
+                </div>
+                <div><span>Nível das pastas</span><strong>@source.FolderDepth</strong></div>
+            </div>
+            @if (SourceAdvice(source.Status) is string advice)
+            {
+                <p class="muted">@advice</p>
+            }
+            @if (running)
+            {
+                @if (scan?.Status != ScanStatus.Running) { <p class="muted">Nova varredura na fila.</p> }
+                <MudProgressLinear Color="Color.Primary" Indeterminate="true" aria-label="Varredura em andamento" />
+            }
+            @if (scan is not null)
+            {
+                <p class="muted">@scan.FilesFound arquivos encontrados · @scan.FoldersFound pastas · @scan.MissingFiles ausentes</p>
+                @if (!string.IsNullOrWhiteSpace(scan.Progress)) { <p class="muted">@scan.Progress</p> }
+                @if (!string.IsNullOrWhiteSpace(scan.Error))
+                {
+                    <MudAlert Class="feedback" Severity="Severity.Warning" Variant="Variant.Outlined">@scan.Error</MudAlert>
+                }
+            }
+            <div class="actions">
+                @if (running)
+                {
+                    <MudButton Variant="Variant.Outlined" OnClick="() => Cancel(source.Id)">Cancelar varredura</MudButton>
+                }
+                else
+                {
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" DropShadow="false"
+                               StartIcon="@Icons.Material.Filled.Sync" OnClick="() => QueueAsync(source.Id)">Atualizar catálogo</MudButton>
+                }
+                <MudButton Variant="Variant.Outlined" Disabled="@(running || probeSourceId == source.Id)" OnClick="() => ProbeExistingAsync(source.Id)">Testar acesso</MudButton>
+                <MudButton Disabled="running" OnClick="() => StartEdit(source)">Editar</MudButton>
+            </div>
+            <MudExpansionPanels Class="scan-history" Elevation="0">
+                <MudExpansionPanel Text="Histórico recente" Dense="true">
+                    @foreach (var entry in scans.Where(item => item.SourceId == source.Id))
+                    {
+                        <p>@Labels.Date(entry.StartedAt) · @Labels.Scan(entry.Status) · @entry.FilesFound arquivos @entry.Error</p>
+                    }
+                    @if (scan is null) { <p>Nenhuma varredura registrada.</p> }
+                </MudExpansionPanel>
+            </MudExpansionPanels>
+        </section>
+    }
+</div>
+
+@code {
+    private readonly CancellationTokenSource lifetime = new();
+    private Task? refresh;
+    private List<Source> origins = [];
+    private List<ScanRun> scans = [];
+    private int pending;
+    private int pendingTranslations;
+    private DateTime? nextTranslation;
+    private string? feedback;
+    private bool showForm;
+    private bool busy;
+    private int? editingId;
+    private int? probeSourceId;
+    private string name = "";
+    private string root = "";
+    private int depth = 1;
+    private bool caseSensitive;
+    private SourceProbeResult? probe;
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    protected override void OnAfterRender(bool firstRender)
+    {
+        if (firstRender) refresh = RefreshAsync();
+    }
+
+    private async Task RefreshAsync()
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(2));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(lifetime.Token))
+                await InvokeAsync(async () => { await LoadAsync(); StateHasChanged(); });
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+    }
+
+    private async Task LoadAsync()
+    {
+        await using var db = await Factory.CreateDbContextAsync(lifetime.Token);
+        origins = await db.Sources.AsNoTracking().OrderBy(source => source.Name).ToListAsync(lifetime.Token);
+        scans = await db.Scans.AsNoTracking()
+            .Where(scan => db.Scans.Count(newer => newer.SourceId == scan.SourceId && newer.Id > scan.Id) < 5)
+            .OrderByDescending(scan => scan.Id).ToListAsync(lifetime.Token);
+        pending = await db.MetadataJobs.CountAsync(job => job.Status != MetadataJobStatus.Completed, lifetime.Token);
+        var translationQueue = await SynopsisTranslationWorker.PendingTranslations(db, MetadataProcessor.CacheCutoff)
+            .GroupBy(_ => 1).Select(group => new { Count = group.Count(), Next = group.Min(item => item.NextTranslationAttemptAt) })
+            .SingleOrDefaultAsync(lifetime.Token);
+        pendingTranslations = translationQueue?.Count ?? 0;
+        nextTranslation = translationQueue?.Next;
+    }
+
+    private static string? SourceAdvice(SourceStatus status) => status switch
+    {
+        SourceStatus.Unavailable => "Confira se o HD está conectado ou se o compartilhamento de rede está online. Depois, use Testar acesso.",
+        SourceStatus.PermissionDenied => "Confira se a conta do Windows que executa o catálogo tem permissão de leitura nesta pasta.",
+        SourceStatus.Partial => "Algumas pastas ficaram fora da leitura. Confira o acesso às subpastas e o histórico de varreduras.",
+        SourceStatus.Unknown => "Use Testar acesso para verificar se o servidor consegue ler esta pasta.",
+        _ => null
+    };
+
+    private void StartEdit(Source? source)
+    {
+        editingId = source?.Id;
+        name = source?.Name ?? "";
+        root = source?.RootPath ?? "";
+        depth = source?.FolderDepth ?? 1;
+        caseSensitive = source?.CaseSensitive ?? !OperatingSystem.IsWindows();
+        probe = null;
+        feedback = null;
+        showForm = true;
+    }
+
+    private async Task SaveAsync()
+    {
+        busy = true;
+        try
+        {
+            var result = await SourceService.SaveAsync(editingId, name, root, depth, caseSensitive, lifetime.Token);
+            feedback = result.Success ? result.Warning ?? "Origem salva." : result.Error;
+            if (result.Success) showForm = false;
+            await LoadAsync();
+        }
+        finally { busy = false; }
+    }
+
+    private async Task ProbeAsync()
+    {
+        busy = true;
+        try { probe = await SourceService.TestAsync(root, depth, lifetime.Token); }
+        finally { busy = false; }
+    }
+
+    private async Task ProbeExistingAsync(int id)
+    {
+        probeSourceId = id;
+        try
+        {
+            var result = await SourceService.TestSourceAsync(id, lifetime.Token);
+            feedback = result.Error ?? $"Teste de acesso: {Labels.Source(result.Status)}.";
+            await LoadAsync();
+        }
+        finally { probeSourceId = null; }
+    }
+
+    private async Task QueueAsync(int id)
+    {
+        feedback = ScanQueue.TryEnqueue(id) ? "Atualização solicitada." : "A origem já está na fila ou a fila está cheia.";
+        await LoadAsync();
+    }
+
+    private void Cancel(int id) => feedback = ScanQueue.Cancel(id) ? "Cancelamento solicitado." : "A varredura já terminou.";
+
+    public async ValueTask DisposeAsync()
+    {
+        await lifetime.CancelAsync();
+        if (refresh is not null) await refresh;
+        lifetime.Dispose();
+    }
+}
