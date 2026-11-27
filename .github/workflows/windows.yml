@@ -3,7 +3,7 @@ name: Windows
 on:
   push:
     branches: [main]
-    tags: ['v*-rc.*']
+    tags: ['v[0-9]+.[0-9]+.[0-9]+', 'v*-rc.*']
   pull_request:
     branches: [main]
 
@@ -23,7 +23,7 @@ jobs:
       - run: dotnet build CatalogoAnimes.slnx --configuration Release
       - run: dotnet test CatalogoAnimes.slnx --configuration Release --no-build
 
-  prerelease:
+  release:
     if: startsWith(github.ref, 'refs/tags/')
     needs: test
     runs-on: windows-latest
@@ -38,12 +38,18 @@ jobs:
           dotnet-version: '10.0.x'
       - name: Gerar pacotes Windows x64
         run: ./scripts/Publish-Windows.ps1 -Version ($env:GITHUB_REF_NAME.Substring(1))
-      - name: Publicar prévia
+      - name: Publicar release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $version = $env:GITHUB_REF_NAME.Substring(1)
+          $section = '(?ms)^## ' + [regex]::Escape($version) + '\r?\n(.*?)(?=^## |\z)'
+          $notes = [regex]::Match((Get-Content CHANGELOG.md -Raw), $section)
+          if (!$notes.Success) { throw "Adicione a versao $version ao CHANGELOG.md." }
+          $notesPath = Join-Path $env:RUNNER_TEMP 'acervo-anime-release-notes.md'
+          Set-Content -LiteralPath $notesPath -Value $notes.Groups[1].Value.Trim() -Encoding utf8
+          $visibility = if ($version -match '-rc\.\d+$') { '--prerelease' } else { '--latest' }
           gh release create $env:GITHUB_REF_NAME `
             "artifacts/AcervoAnime-$version-win-x64.zip" `
             "artifacts/AcervoAnime-Iniciador-$version-win-x64.zip" `
-            --verify-tag --prerelease --title "Acervo Anime $env:GITHUB_REF_NAME" --notes-file CHANGELOG.md
+            --verify-tag $visibility --title "Acervo Anime $env:GITHUB_REF_NAME" --notes-file $notesPath

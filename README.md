@@ -98,7 +98,7 @@ Para hospedar o catálogo sem uma sessão aberta, configure a tarefa para execu�
 Com o SDK do .NET 10 instalado, rode este comando no PowerShell 7 na raiz da solução. Os pacotes ficam em `artifacts`.
 
 ~~~powershell
-./scripts/Publish-Windows.ps1 -Version '1.0.0-rc.1'
+./scripts/Publish-Windows.ps1 -Version '1.0.0'
 ~~~
 
 ## Backup e restauração
