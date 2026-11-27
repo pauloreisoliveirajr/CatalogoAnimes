@@ -16,17 +16,22 @@ function Add-Notices($ProjectDirectory, $Destination) {
     Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination $Destination
     $assetsPath = Join-Path $root "$ProjectDirectory/obj/project.assets.json"
     $assets = Get-Content -LiteralPath $assetsPath -Raw | ConvertFrom-Json -AsHashtable
-    foreach ($library in $assets.libraries.Values | Where-Object type -eq 'package') {
-        $files = $library.files | Where-Object { $_ -match '^(license|copying|notice|third-party-notices)(\.(txt|md))?$' }
-        foreach ($file in $files) {
-            $packageFolder = $assets.packageFolders.Keys | Where-Object {
-                Test-Path -LiteralPath (Join-Path $_ $library.path) -PathType Container
-            } | Select-Object -First 1
-            if (!$packageFolder) { continue }
-            $noticesFolder = Join-Path $Destination ('licencas/' + $library.path)
-            New-Item -ItemType Directory -Path $noticesFolder -Force | Out-Null
-            Copy-Item -LiteralPath (Join-Path $packageFolder "$($library.path)/$file") -Destination $noticesFolder
-        }
+    $packagePaths = @($assets.libraries.Values | Where-Object type -eq 'package' | ForEach-Object path)
+    $packagePaths += @($assets.project.frameworks.Values.downloadDependencies | ForEach-Object {
+        $version = $_.version.Trim('[', ']').Split(',')[0].Trim()
+        "$($_.name.ToLowerInvariant())/$version"
+    })
+    foreach ($packagePath in $packagePaths | Sort-Object -Unique) {
+        $package = $assets.packageFolders.Keys | ForEach-Object { Join-Path $_ $packagePath } |
+            Where-Object { Test-Path -LiteralPath $_ -PathType Container } | Select-Object -First 1
+        if (!$package) { continue }
+        $files = @(Get-ChildItem -LiteralPath $package -File | Where-Object {
+            $_.Name -match '^(license|copying|notice|third-party-notices)(\.(txt|md))?$'
+        })
+        if (!$files.Count) { continue }
+        $noticesFolder = Join-Path $Destination ('licencas/' + $packagePath)
+        New-Item -ItemType Directory -Path $noticesFolder -Force | Out-Null
+        Copy-Item -LiteralPath $files.FullName -Destination $noticesFolder
     }
 }
 
