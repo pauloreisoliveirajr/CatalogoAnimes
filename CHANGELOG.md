@@ -1,5 +1,12 @@
 # Histórico de versões
 
+## 1.1.0
+
+- Busca por título atualizada enquanto o usuário digita.
+- Filtros por gênero, ano e situação da revisão na tela do catálogo.
+- Favoritos compartilhados no acervo, com marcação pelo responsável e filtro no catálogo.
+- Resumo por temporada na ficha do anime, com contagem de episódios e possíveis lacunas na numeração.
+
 ## 1.0.0
 
 Primeira versão estável do Acervo Anime para Windows x64.

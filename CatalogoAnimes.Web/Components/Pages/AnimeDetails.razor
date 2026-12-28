@@ -6,6 +6,7 @@
 @inject ManualPosterStore Posters
 @inject IJSRuntime JS
 @inject ISnackbar Snackbar
+@inject AuthenticationStateProvider Authentication
 
 <PageTitle>@(anime?.Title ?? "Anime") · Acervo Anime</PageTitle>
 <a class="back-link" href="/">Voltar ao catálogo</a>
@@ -25,6 +26,8 @@ else
     var paragraphs = SynopsisText.Paragraphs(description, hasManualDescription);
     var year = anime.Year ?? (fresh ? metadata?.Year : null);
     var kind = anime.Kind == AnimeKind.Unknown ? metadata?.ExternalCategory ?? anime.Kind : anime.Kind;
+    var animeId = anime.Id;
+    var favorite = anime.IsFavorite;
     var posterUrl = manualPosterVersion is Guid version ? ManualPosterStore.Url(anime.Id, version) : fresh ? metadata?.PosterUrl : null;
     <header class="page-heading details-heading">
         <div class="anime-detail-title">
@@ -38,8 +41,13 @@ else
             </div>
         </div>
         <AuthorizeView Roles="@CatalogAccess.OwnerRole">
-            <MudButton Href="@($"/revisao/{anime.Id}")" Variant="Variant.Outlined" Color="Color.Primary"
-                       StartIcon="@Icons.Material.Outlined.EditNote">Revisar anime</MudButton>
+            <div class="detail-actions">
+                <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="@(!RendererInfo.IsInteractive || favoriteBusy)"
+                           StartIcon="@(favorite ? Icons.Material.Filled.Star : Icons.Material.Outlined.StarBorder)"
+                           OnClick="() => SetFavoriteAsync(animeId, !favorite)">@(favorite ? "Remover dos favoritos" : "Adicionar aos favoritos")</MudButton>
+                <MudButton Href="@($"/revisao/{anime.Id}")" Variant="Variant.Outlined" Color="Color.Primary"
+                           StartIcon="@Icons.Material.Outlined.EditNote">Revisar anime</MudButton>
+            </div>
         </AuthorizeView>
     </header>
     <div class="results-heading"><h2 id="synopsis-heading">Sinopse</h2></div>
@@ -77,6 +85,27 @@ else
             <p class="muted">@Labels.Metadata(fresh || metadata.Status != MetadataStatus.Matched ? metadata.Status : MetadataStatus.Pending)</p>
         }
     </section>
+    @if (seasons.Length > 0)
+    {
+        <div class="results-heading"><h2 id="season-summary-heading">Episódios por temporada</h2></div>
+        <section class="panel" aria-labelledby="season-summary-heading">
+            <MudTable T="SeasonSummary" Items="seasons" Class="data-table" Elevation="0" Dense="true" Breakpoint="Breakpoint.Sm">
+                <HeaderContent>
+                    <MudTh scope="col">Temporada</MudTh>
+                    <MudTh scope="col">Episódios catalogados</MudTh>
+                    <MudTh scope="col">Numeração</MudTh>
+                    <MudTh scope="col">Possíveis lacunas</MudTh>
+                </HeaderContent>
+                <RowTemplate Context="season">
+                    <MudTd DataLabel="Temporada">@(season.Season == 0 ? "Especiais (0)" : season.Season.ToString())</MudTd>
+                    <MudTd DataLabel="Episódios catalogados">@season.EpisodeCount</MudTd>
+                    <MudTd DataLabel="Numeração">@SeasonSummary.Range(season.FirstEpisode, season.LastEpisode)</MudTd>
+                    <MudTd DataLabel="Possíveis lacunas">@(season.Gaps.Length == 0 ? "—" : season.Gaps)</MudTd>
+                </RowTemplate>
+            </MudTable>
+            <p class="muted">As lacunas são calculadas entre o primeiro e o último episódio identificado de cada temporada.</p>
+        </section>
+    }
     <div id="pastas" class="results-heading"><h2>Pastas e arquivos</h2><span>@anime.Folders.Count @(anime.Folders.Count == 1 ? "pasta" : "pastas")</span></div>
     @if (!CanOpenFolderLocally && anime.Folders.Any(folder => SharedFolderLink.IsSharedPath(Path.Combine(folder.Source.RootPath, folder.RelativePath))))
     {
@@ -160,6 +189,8 @@ else
     private Guid? manualPosterVersion;
     private string? copyStatus;
     private bool openingFolder;
+    private bool favoriteBusy;
+    private SeasonSummary[] seasons = [];
 
     protected override async Task OnParametersSetAsync()
     {
@@ -170,6 +201,41 @@ else
             .Include(item => item.Folders).ThenInclude(folder => folder.Videos)
             .AsSplitQuery().SingleOrDefaultAsync(item => item.Id == Id);
         manualPosterVersion = anime is null ? null : await Posters.GetVersionAsync(anime.Id);
+        seasons = anime is null ? [] : SeasonSummary.From(anime.Folders.SelectMany(folder => folder.Videos));
+    }
+
+    private async Task SetFavoriteAsync(int animeId, bool favorite)
+    {
+        if (favoriteBusy || anime?.Id != animeId)
+            return;
+
+        favoriteBusy = true;
+        try
+        {
+            if (!(await Authentication.GetAuthenticationStateAsync()).User.IsInRole(CatalogAccess.OwnerRole))
+                return;
+
+            await using var db = await Factory.CreateDbContextAsync();
+            var updated = await db.Animes.Where(item => item.Id == animeId)
+                .ExecuteUpdateAsync(update => update.SetProperty(item => item.IsFavorite, favorite));
+            if (updated == 0)
+            {
+                Snackbar.Add("O anime não está mais disponível.", Severity.Warning);
+                return;
+            }
+
+            if (anime?.Id == animeId)
+                anime.IsFavorite = favorite;
+            Snackbar.Add(favorite ? "Anime adicionado aos favoritos." : "Anime removido dos favoritos.", Severity.Success);
+        }
+        catch (System.Data.Common.DbException)
+        {
+            Snackbar.Add("Não foi possível salvar o favorito. Tente novamente.", Severity.Warning);
+        }
+        finally
+        {
+            favoriteBusy = false;
+        }
     }
 
     private async Task OpenFolderAsync(string formId)

@@ -30,6 +30,7 @@ public sealed class Anime
     public int? Year { get; set; }
     public string? ManualDescription { get; set; }
     public DateTime? ManuallyReviewedAt { get; set; }
+    public bool IsFavorite { get; set; }
     public List<AnimeFolder> Folders { get; set; } = [];
     public OnlineMetadata? Metadata { get; set; }
     public ManualPoster? ManualPoster { get; set; }

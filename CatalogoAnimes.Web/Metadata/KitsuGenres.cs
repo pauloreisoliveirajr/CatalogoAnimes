@@ -68,7 +68,9 @@ public static class KitsuGenres
         ["Zombies"] = "Zumbis"
     };
 
-    public static string ToPortuguese(string genres) => string.Join(", ", genres
-        .Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
-        .Select(name => PortugueseNames.GetValueOrDefault(name, name)));
+    public static string[] Names(string genres) => genres.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+
+    public static string PortugueseName(string name) => PortugueseNames.GetValueOrDefault(name, name);
+
+    public static string ToPortuguese(string genres) => string.Join(", ", Names(genres).Select(PortugueseName));
 }

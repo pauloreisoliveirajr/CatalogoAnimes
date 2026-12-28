@@ -93,6 +93,7 @@
     {
         await using var db = await Factory.CreateDbContextAsync();
         var normalized = TitleRules.Normalize(query);
+        var pendingIds = db.Animes.Where(CatalogFilters.PendingReview).Select(item => item.Id);
         var matches = db.Animes.AsNoTracking().Where(item => item.Folders.Any() &&
             item.NormalizedTitle.Contains(normalized)).Select(item => new ReviewTitle
         {
@@ -101,11 +102,9 @@
             Kind = item.Kind,
             SortTitle = item.NormalizedTitle,
             ManuallyReviewed = item.ManuallyReviewedAt != null,
-            NeedsReview = item.Folders.Any(folder => folder.NeedsReview) || (item.Metadata != null &&
-                (item.Metadata.Status == MetadataStatus.NeedsReview || item.Metadata.Status == MetadataStatus.NoMatch ||
-                 item.Metadata.Status == MetadataStatus.NoSynopsis))
+            NeedsReview = pendingIds.Contains(item.Id)
         });
-        if (onlyPending) matches = matches.Where(item => item.NeedsReview && !item.ManuallyReviewed);
+        if (onlyPending) matches = matches.Where(item => item.NeedsReview);
         count = await matches.CountAsync();
         page = Math.Clamp(page, 1, PageCount);
         titles = await matches.OrderBy(item => item.SortTitle).ThenBy(item => item.Id)

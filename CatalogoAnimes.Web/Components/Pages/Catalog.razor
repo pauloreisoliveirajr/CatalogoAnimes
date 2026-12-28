@@ -23,7 +23,7 @@
     <form class="filters" role="search" @onsubmit="ResetAndLoadAsync" @onsubmit:preventDefault>
         <MudTextField T="string" Label="Buscar por título" Variant="Variant.Outlined" InputType="InputType.Search"
                       Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search"
-                      Immediate="true" @bind-Value="search" />
+                      Immediate="true" @bind-Value="search" @bind-Value:after="ResetAndLoadAsync" />
         <MudSelect T="int" Label="Origem" Variant="Variant.Outlined" @bind-Value="sourceId" @bind-Value:after="ResetAndLoadAsync">
             <MudSelectItem T="int" Value="0">Todas as origens</MudSelectItem>
             @foreach (var source in sources)
@@ -38,6 +38,28 @@
             <MudSelectItem Value="@("unavailable")">Indisponível</MudSelectItem>
         </MudSelect>
         <MudButton Variant="Variant.Filled" Color="Color.Primary" DropShadow="false" ButtonType="ButtonType.Submit">Buscar</MudButton>
+        <div class="filters-extra">
+            <MudSelect T="string" Label="Gênero" Variant="Variant.Outlined" @bind-Value="genre" @bind-Value:after="ResetAndLoadAsync">
+                <MudSelectItem T="string" Value="@string.Empty">Todos os gêneros</MudSelectItem>
+                @foreach (var option in genres)
+                {
+                    <MudSelectItem T="string" Value="@option">@KitsuGenres.PortugueseName(option)</MudSelectItem>
+                }
+            </MudSelect>
+            <MudSelect T="int" Label="Ano" Variant="Variant.Outlined" @bind-Value="year" @bind-Value:after="ResetAndLoadAsync">
+                <MudSelectItem T="int" Value="0">Todos os anos</MudSelectItem>
+                @foreach (var option in years)
+                {
+                    <MudSelectItem T="int" Value="@option">@option</MudSelectItem>
+                }
+            </MudSelect>
+            <MudSelect T="string" Label="Revisão" Variant="Variant.Outlined" @bind-Value="review" @bind-Value:after="ResetAndLoadAsync">
+                <MudSelectItem Value="@("all")">Todas as situações</MudSelectItem>
+                <MudSelectItem Value="@("reviewed")">Revisado manualmente</MudSelectItem>
+                <MudSelectItem Value="@("pending")">Revisão pendente</MudSelectItem>
+            </MudSelect>
+            <MudCheckBox T="bool" Label="Só favoritos" Color="Color.Primary" @bind-Value="favoritesOnly" @bind-Value:after="ResetAndLoadAsync" />
+        </div>
     </form>
 </MudPaper>
 
@@ -76,6 +98,10 @@ else
                         <h3>@row.Title</h3>
                         <div class="card-meta">@Labels.Kind(row.Kind) @if (row.Year is not null) { <span> · @row.Year</span> }</div>
                         <div class="card-footer">
+                            @if (row.IsFavorite)
+                            {
+                                <span class="favorite-label"><MudIcon Icon="@Icons.Material.Filled.Star" Size="Size.Small" /> Favorito</span>
+                            }
                             <span><MudIcon Icon="@Icons.Material.Outlined.Folder" Size="Size.Small" /> @row.Folders @(row.Folders == 1 ? "pasta" : "pastas")</span>
                             <span><MudIcon Icon="@Icons.Material.Outlined.Description" Size="Size.Small" /> @row.Files @(row.Files == 1 ? "arquivo" : "arquivos")</span>
                         </div>
@@ -94,14 +120,21 @@ else
 
 @code {
     private const int PageSize = 12;
-    private string search = "";
+    private string? search = "";
     private int sourceId;
     private string availability = "all";
+    private string genre = "";
+    private int year;
+    private string review = "all";
+    private bool favoritesOnly;
     private int page = 1;
+    private int loadGeneration;
     private int totalTitles;
     private int resultCount;
     private bool demo;
     private List<Source> sources = [];
+    private string[] genres = [];
+    private List<int> years = [];
     private List<CatalogRow> rows = [];
     private int PageCount => Math.Max(1, (resultCount + PageSize - 1) / PageSize);
 
@@ -110,6 +143,17 @@ else
         await using var db = await Factory.CreateDbContextAsync();
         sources = await db.Sources.AsNoTracking().OrderBy(source => source.Name).ToListAsync();
         demo = sources.Any(source => source.IsDemo);
+        var cutoff = Processor.CacheCutoff;
+        var titles = db.Animes.Where(anime => anime.Folders.Any());
+        var genreGroups = await titles.Where(anime => anime.Metadata != null && anime.Metadata.Genres != null &&
+                anime.Metadata.LastSuccessfulLookupAt >= cutoff)
+            .Select(anime => anime.Metadata!.Genres!).Distinct().ToListAsync();
+        genres = genreGroups.SelectMany(KitsuGenres.Names).Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(option => KitsuGenres.PortugueseName(option), StringComparer.Create(CultureInfo.GetCultureInfo("pt-BR"), true))
+            .ToArray();
+        years = await titles.Select(anime => anime.Year ?? (anime.Metadata != null && anime.Metadata.LastSuccessfulLookupAt >= cutoff
+                ? anime.Metadata.Year : null))
+            .Where(value => value != null).Select(value => value!.Value).Distinct().OrderByDescending(value => value).ToListAsync();
         await LoadAsync();
     }
 
@@ -127,19 +171,24 @@ else
 
     private async Task LoadAsync()
     {
-        await using var db = await Factory.CreateDbContextAsync();
-        var normalized = TitleRules.Normalize(search);
+        var generation = ++loadGeneration;
+        var requestedPage = page;
+        var normalized = TitleRules.Normalize(search ?? "");
         var origin = sourceId;
         var cutoff = Processor.CacheCutoff;
-        totalTitles = await db.Animes.CountAsync(anime => anime.Folders.Any());
+        await using var db = await Factory.CreateDbContextAsync();
+        if (generation != loadGeneration)
+            return;
         var query = db.Animes.AsNoTracking().Where(anime => anime.Folders.Any(folder => origin == 0 || folder.SourceId == origin));
         if (normalized.Length > 0)
             query = query.Where(anime => anime.NormalizedTitle.Contains(normalized));
+        query = CatalogFilters.Apply(query, genre, year, review, favoritesOnly, cutoff);
         var projected = query.Select(anime => new CatalogRow
         {
             Id = anime.Id,
             Title = anime.Title,
             NormalizedTitle = anime.NormalizedTitle,
+            IsFavorite = anime.IsFavorite,
             Kind = anime.Kind == AnimeKind.Unknown && anime.Metadata != null ? anime.Metadata.ExternalCategory : anime.Kind,
             Year = anime.Year ?? (anime.Metadata != null && anime.Metadata.LastSuccessfulLookupAt >= cutoff
                 ? anime.Metadata.Year : null),
@@ -161,10 +210,17 @@ else
             "unavailable" => projected.Where(row => !row.Available && !row.Uncertain),
             _ => projected
         };
-        resultCount = await filtered.CountAsync();
-        page = Math.Clamp(page, 1, PageCount);
-        rows = await filtered.OrderBy(row => row.NormalizedTitle).ThenBy(row => row.Id)
-            .Skip((page - 1) * PageSize).Take(PageSize).ToListAsync();
+        var titleCount = await db.Animes.CountAsync(anime => anime.Folders.Any());
+        var matched = await filtered.CountAsync();
+        var selectedPage = Math.Clamp(requestedPage, 1, Math.Max(1, (matched + PageSize - 1) / PageSize));
+        var selectedRows = await filtered.OrderBy(row => row.NormalizedTitle).ThenBy(row => row.Id)
+            .Skip((selectedPage - 1) * PageSize).Take(PageSize).ToListAsync();
+        if (generation != loadGeneration)
+            return;
+        totalTitles = titleCount;
+        resultCount = matched;
+        page = selectedPage;
+        rows = selectedRows;
     }
 
     private sealed class CatalogRow
@@ -172,6 +228,7 @@ else
         public int Id { get; init; }
         public string Title { get; init; } = "";
         public string NormalizedTitle { get; init; } = "";
+        public bool IsFavorite { get; init; }
         public AnimeKind Kind { get; init; }
         public int? Year { get; init; }
         public string? PosterUrl { get; init; }
